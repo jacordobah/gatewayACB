@@ -32,7 +32,11 @@ async function startApp(rateLimit) {
     pathsService: { findAll: record("findAll") },
     authService: { login: record("login", { token: "app-jwt" }) },
     gpsService: {
-      getTrackingSession: record("getTrackingSession"),
+      getTrackingSession: async (...args) => {
+        calls.push(["getTrackingSession", ...args]);
+        const identity = jwt.verify(args[1].authorization.slice(7), process.env.ACB_JWT_SECRET);
+        return { session: { guide_id: identity.sub } };
+      },
       registerObservation: record("registerObservation", {
         status: 201,
         body: { accepted: true },

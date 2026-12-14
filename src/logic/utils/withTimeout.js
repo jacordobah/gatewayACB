@@ -1,16 +1,31 @@
-function withTimeout(promise, ms, { label = "orquestador" } = {}) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const err = new Error(`Timeout total del caso de uso: ${label} (${ms}ms)`);
-      err.name = "OrchestratorTimeoutError";
-      err.code = "ORCHESTRATOR_TIMEOUT";
-      err.timeoutMs = ms;
-      err.label = label;
-      reject(err);
-    }, ms);
+const { runWithSignal, currentSignal } = require("./executionContext");
+
+async function withTimeout(work, ms, { label = "orquestador" } = {}) {
+  const controller = new AbortController();
+  const error = Object.assign(new Error(`Timeout total del caso de uso: ${label} (${ms}ms)`), {
+    name: "OrchestratorTimeoutError", code: "ORCHESTRATOR_TIMEOUT", timeoutMs: ms, label,
   });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  const timer = setTimeout(() => controller.abort(error), ms);
+  try {
+    return await runWithSignal(controller.signal, async () => {
+      const signal = currentSignal();
+      signal.throwIfAborted();
+      let onAbort;
+      const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        const result = await Promise.race([Promise.resolve().then(work), aborted]);
+        signal.throwIfAborted();
+        return result;
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 module.exports = { withTimeout };

@@ -1,4 +1,5 @@
 function errorHandler(error, req, res, next) {
+  if (res.destroyed) return;
   if (res.headersSent) {
     return next(error);
   }

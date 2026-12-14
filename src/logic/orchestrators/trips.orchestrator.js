@@ -1,5 +1,6 @@
 const timeouts = require("../../config/timeouts");
 const { withTimeout } = require("../utils/withTimeout");
+const { throwIfCancelled } = require("../utils/executionContext");
 const { normalizeMsError } = require("../errors/normalizeMsError");
 
 function toId(value) {
@@ -79,6 +80,7 @@ async function withGuides(operationsService, trip, headers, correlationId) {
     );
     return toTripDto(trip, guides);
   } catch {
+    throwIfCancelled();
     return toTripDto(trip, []);
   }
 }
@@ -86,7 +88,7 @@ async function withGuides(operationsService, trip, headers, correlationId) {
 function createTripsOrchestrator(operationsService) {
   return {
     async getOverview(tripId, headers, correlationId) {
-      const work = Promise.all([
+      const work = () => Promise.all([
         operationsService.getTrip(tripId, headers, correlationId),
         operationsService.listTripGuides(tripId, headers, correlationId),
         operationsService.listStudentAttendance(tripId, headers, correlationId),
@@ -111,7 +113,7 @@ function createTripsOrchestrator(operationsService) {
     },
 
     async list(date, guideId, headers, correlationId) {
-      const work = (async () => {
+      const work = async () => {
         const trips = await operationsService.listTripsByDate(
           date,
           guideId,
@@ -123,7 +125,7 @@ function createTripsOrchestrator(operationsService) {
             withGuides(operationsService, trip, headers, correlationId)
           )
         );
-      })();
+      };
 
       try {
         return await withTimeout(work, timeouts.defaults.orchestrator, {

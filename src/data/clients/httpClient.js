@@ -1,5 +1,8 @@
 const services = require("../../config/services");
 const timeouts = require("../../config/timeouts");
+const { pools } = require("./servicePools");
+const { circuits, callWithCircuit } = require("./serviceCircuits");
+const { currentSignal } = require("../../logic/utils/executionContext");
 
 class HttpError extends Error {
   constructor(message, status, service, body, extra = {}) {
@@ -82,75 +85,101 @@ async function request(service, path, options = {}) {
 
   const controller = new AbortController();
   const timeout = options.timeout ?? getTimeoutForService(service);
-  const timeoutId = setTimeout(() => controller.abort(), timeout);
+  const timeoutError = new HttpError("Timeout de solicitud al microservicio", 408, service, null, { code: "TIMEOUT" });
+  const deadline = performance.now() + timeout;
+  const timeoutId = setTimeout(() => controller.abort(timeoutError), timeout);
+  const signal = AbortSignal.any([controller.signal, options.signal, currentSignal()].filter(Boolean));
 
   try {
-    const headers = { ...(options.headers || {}) };
-    const hasContentType = Object.keys(headers).some(
-      (key) => key.toLowerCase() === "content-type"
-    );
-    if (!hasContentType) {
-      headers["Content-Type"] = "application/json";
-    }
-
-    const {
-      timeout: _timeout,
-      query: _query,
-      fullResponse: _fullResponse,
-      ...requestOptions
-    } = options;
-    const fetchOptions = {
-      ...requestOptions,
-      method: options.method || "GET",
-      headers,
-      signal: controller.signal,
-    };
-
-    if (options.body !== undefined && options.body !== null) {
-      const isFormData =
-        typeof FormData !== "undefined" && options.body instanceof FormData;
-      const isBinary =
-        Buffer.isBuffer(options.body) ||
-        options.body instanceof ArrayBuffer ||
-        ArrayBuffer.isView(options.body);
-      if (typeof options.body === "object" && !isFormData && !isBinary) {
-        fetchOptions.body = JSON.stringify(options.body);
-      } else {
-        fetchOptions.body = options.body;
+    signal.throwIfAborted();
+    circuits[service].check();
+    return await pools[service].run(async () => {
+      if (performance.now() >= deadline) controller.abort(timeoutError);
+      signal.throwIfAborted();
+      const headers = { ...(options.headers || {}) };
+      const hasContentType = Object.keys(headers).some(
+        (key) => key.toLowerCase() === "content-type"
+      );
+      if (!hasContentType) {
+        headers["Content-Type"] = "application/json";
       }
-    }
 
-    const res = await fetch(url, fetchOptions);
-    const durationMs = Date.now() - start;
+      const {
+        timeout: _timeout,
+        query: _query,
+        fullResponse: _fullResponse,
+        ...requestOptions
+      } = options;
+      const fetchOptions = {
+        ...requestOptions,
+        method: options.method || "GET",
+        headers,
+        signal,
+      };
 
-    const contentType = res.headers.get("content-type") || "";
-    let body = null;
+      if (options.body !== undefined && options.body !== null) {
+        const isFormData =
+          typeof FormData !== "undefined" && options.body instanceof FormData;
+        const isBinary =
+          Buffer.isBuffer(options.body) ||
+          options.body instanceof ArrayBuffer ||
+          ArrayBuffer.isView(options.body);
+        if (typeof options.body === "object" && !isFormData && !isBinary) {
+          fetchOptions.body = JSON.stringify(options.body);
+        } else {
+          fetchOptions.body = options.body;
+        }
+      }
 
-    if (contentType.includes("application/json")) {
-      body = await res.json().catch(() => null);
-    } else {
-      const text = await res.text().catch(() => null);
-      body = text || null;
-    }
+      return callWithCircuit(service, async () => {
+        const res = await fetch(url, fetchOptions);
+        const contentType = res.headers.get("content-type") || "";
+        let body = null;
+        if (contentType.includes("application/json")) {
+          body = await res.json().catch((error) => {
+            signal.throwIfAborted();
+            if (error instanceof SyntaxError) return null;
+            throw error;
+          });
+        } else {
+          const text = await res.text();
+          body = text || null;
+        }
 
-    if (!res.ok) {
-      const message =
-        (body && typeof body === "object" && body.message) ||
-        `Error HTTP ${res.status} al llamar a ${service}`;
-      throw new HttpError(message, res.status, service, body, {
-        durationMs,
-        upstreamCode: extractUpstreamCode(service, body),
-        upstreamHeaders: pickUpstreamHeaders(res.headers),
-      });
-    }
+        signal.throwIfAborted();
+        if (!res.ok) {
+          const message =
+            (body && typeof body === "object" && body.message) ||
+            `Error HTTP ${res.status} al llamar a ${service}`;
+          throw new HttpError(message, res.status, service, body, {
+            durationMs: Date.now() - start,
+            upstreamCode: extractUpstreamCode(service, body),
+            upstreamHeaders: pickUpstreamHeaders(res.headers),
+          });
+        }
 
-    if (options.fullResponse) {
-      return { body, status: res.status, headers: res.headers };
-    }
-
-    return body;
+        if (options.fullResponse) {
+          return { body, status: res.status, headers: res.headers };
+        }
+        return body;
+      }, { signal, timeoutError });
+    }, { signal });
   } catch (err) {
     const durationMs = Date.now() - start;
+    if (signal.aborted) {
+      if (signal.reason === timeoutError) timeoutError.durationMs = durationMs;
+      throw signal.reason;
+    }
+    if (err.code === "GW_CIRCUIT_OPEN") {
+      throw new HttpError("Servicio temporalmente bloqueado por el Circuit Breaker", 503, service, null, {
+        code: err.code, durationMs, upstreamHeaders: { "Retry-After": String(err.retryAfter) },
+      });
+    }
+    if (err.code === "GW_POOL_SATURATED" || err.code === "GW_POOL_QUEUE_TIMEOUT") {
+      throw new HttpError("Capacidad temporal del Gateway agotada", 503, service, null, {
+        code: err.code, durationMs,
+      });
+    }
     if (err.name === "AbortError") {
       throw new HttpError("Timeout de solicitud al microservicio", 408, service, null, {
         code: "TIMEOUT",

@@ -1,5 +1,6 @@
 const timeouts = require("../../config/timeouts");
 const { withTimeout } = require("../utils/withTimeout");
+const { throwIfCancelled } = require("../utils/executionContext");
 const { normalizeMsError } = require("../errors/normalizeMsError");
 const CommunicationError = require("../errors/CommunicationError");
 
@@ -102,10 +103,12 @@ function createStudentsOrchestrator({ usersService, routesService }) {
         try {
           details.set(id, await usersService.getStudent(id, headers, correlationId));
         } catch {
+          throwIfCancelled();
           // El roster sigue siendo util aunque admin_users no tenga el detalle.
         }
       })
     );
+    throwIfCancelled();
     return details;
   }
 
@@ -118,6 +121,7 @@ function createStudentsOrchestrator({ usersService, routesService }) {
     try {
       detail = await usersService.getStudent(studentId, headers, correlationId);
     } catch {
+      throwIfCancelled();
       detail = null;
     }
     return toStudentDto(roster, detail, assignments);
@@ -161,7 +165,7 @@ function createStudentsOrchestrator({ usersService, routesService }) {
 
   return {
     async listByRoute(routeId, headers, correlationId) {
-      const work = (async () => {
+      const work = async () => {
         const [roster, assignments] = await Promise.all([
           routesService.listStudentsByRoute(routeId, headers, correlationId),
           routesService.listRouteStudentsMeetingPoints(routeId, headers, correlationId),
@@ -175,7 +179,7 @@ function createStudentsOrchestrator({ usersService, routesService }) {
             grouped.get(toId(student.studentId)) ?? []
           )
         );
-      })();
+      };
 
       try {
         return await withTimeout(work, timeouts.defaults.orchestrator, {

@@ -74,7 +74,7 @@ function createAttendanceOrchestrator(operationsService) {
       // Do not initialize the roster here: that endpoint is LEADER/MANAGER
       // only. registerOrUpdateAttendance creates the row when needed and
       // authorizes the guide assigned to the trip.
-      const work = Promise.allSettled(
+      const work = () => Promise.allSettled(
         records.map((record) =>
           operationsService.registerOrUpdateAttendance(
             tripId,

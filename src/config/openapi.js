@@ -1577,4 +1577,26 @@ const openapi = {
 // Rutas administrativas, de operaciones, de paths y de tracking GPS.
 Object.assign(openapi.paths, require("./openapi.admin").buildExtendedPaths());
 
+openapi.components.responses.PoolUnavailable = {
+  description: "Backend no disponible o capacidad temporal del Gateway agotada (GW_POOL_SATURATED / GW_POOL_QUEUE_TIMEOUT / GW_CIRCUIT_OPEN). No reintentar escrituras sin garantías de idempotencia.",
+  headers: {
+    "Retry-After": { description: "Espera sugerida en segundos; en circuito abierto indica el enfriamiento restante (mínimo 1).", schema: { type: "integer", example: 1 } },
+  },
+  content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } },
+};
+for (const path of Object.values(openapi.paths)) {
+  for (const operation of Object.values(path)) {
+    if (operation?.responses?.[502] || operation?.responses?.[504]) {
+      const existing = operation.responses[503];
+      operation.responses[503] = existing && !existing.$ref
+        ? {
+          ...existing,
+          description: `${existing.description} También puede indicar GW_POOL_SATURATED, GW_POOL_QUEUE_TIMEOUT o GW_CIRCUIT_OPEN del Gateway.`,
+          headers: { ...openapi.components.responses.PoolUnavailable.headers, ...existing.headers },
+        }
+        : { $ref: "#/components/responses/PoolUnavailable" };
+    }
+  }
+}
+
 module.exports = openapi;

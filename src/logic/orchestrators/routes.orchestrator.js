@@ -6,7 +6,7 @@ const NotFoundError = require("../errors/NotFoundError");
 function createRoutesOrchestrator(routesService) {
   return {
     async getOverview(routeId, headers, correlationId) {
-      const work = Promise.all([
+      const work = () => Promise.all([
         routesService.getRoute(routeId, headers, correlationId),
         routesService.listMeetingPointsForRoute(routeId, headers, correlationId),
         routesService.listStudentsByRoute(routeId, headers, correlationId),
